@@ -1,0 +1,1286 @@
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { WikiAdminPage } from './components/WikiAdminPage';
+import { WikiEditor } from './components/WikiEditor';
+import { WikiHistory } from './components/WikiHistory';
+import { WikiLogo } from './components/WikiLogo';
+import { WikiRenderer } from './components/WikiRenderer';
+import { WikiUserPage } from './components/WikiUserPage';
+import { auth, googleProvider } from './lib/firebase';
+import {
+  extractLanguageFromUrl,
+  getHtmlLangForCode,
+  getLocaleForLang,
+  getMessages,
+  SUPPORTED_LANGUAGES,
+  type UrlLanguageState,
+} from './lib/i18n';
+import { extractExcerpt } from './lib/wikiParser';
+import {
+  createWikiPage,
+  DEFAULT_WIKI_CONFIG,
+  deleteWikiPage,
+  seedFirstWikiArticle,
+  subscribeToMyRole,
+  subscribeToPageRevisions,
+  subscribeToWikiConfig,
+  subscribeToWikiPages,
+  syncUserAccount,
+  updateWikiPage,
+} from './lib/wikiService';
+import type {
+  ViewMode,
+  WikiConfig,
+  WikiPage,
+  WikiRevision,
+  WikiRoleName,
+} from './types/wiki';
+
+function GoogleIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="w-4 h-4 shrink-0"
+      aria-hidden="true"
+    >
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.49 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.14 7.21 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.03 14.02A7.22 7.22 0 0 1 4.65 12c0-.7.13-1.38.38-2.02V6.84H1.03A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.03 5.16l4-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.04 2.86 1.03 6.84l4 3.14C6.01 6.94 8.76 4.75 12 4.75Z"
+      />
+    </svg>
+  );
+}
+
+function formatDate(ts: WikiPage['updatedAt'], locale: string): string {
+  if (!ts) return '—';
+  try {
+    return ts.toDate().toLocaleDateString(locale, {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+  } catch {
+    return '—';
+  }
+}
+
+function formatDateTime(ts: WikiPage['updatedAt'], locale: string): string {
+  if (!ts) return '—';
+  try {
+    return ts.toDate().toLocaleString(locale, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+  } catch {
+    return '—';
+  }
+}
+
+function parseSlugFromHash(hash: string): string | null {
+  const cleaned = hash.replace(/^#\/?/, '');
+  if (!cleaned.startsWith('pagina/')) return null;
+  const parts = cleaned.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  // Handle #pagina/<slug> or #pagina/<slug>/idioma:PT
+  return decodeURIComponent(parts[1]);
+}
+
+function buildHash(slug: string | null, urlLangState: UrlLanguageState): string {
+  const parts: string[] = [];
+  if (slug) {
+    parts.push(`pagina/${encodeURIComponent(slug)}`);
+  }
+  if (urlLangState.hasExplicitUrlLang) {
+    parts.push(`idioma:${urlLangState.lang}`);
+  }
+  return parts.length > 0 ? `#/${parts.join('/')}` : '';
+}
+
+function WikiFooter() {
+  return (
+    <footer className="border-t border-[#EAECF0] bg-[#F8F9FA] mt-auto">
+      <div className="max-w-[1440px] mx-auto px-6 lg:px-10 py-6">
+        <p className="text-xs text-[#54595D] leading-relaxed max-w-4xl">
+          MinimoWiki é um projeto realizado pelo "Fantasma do Trem da Série 1100" para protótipos de Wikis alternativas a MediaWiki, com parceria ao ecossistema WazzimaGiygg. Projeto com aprimorament contínuo, confira as atualizações no GitHub e também em plataformas como Vercel. Όχι, ο Χρόνος δεν είναι ο άρχοντας της γνώσης!
+        </p>
+      </div>
+    </footer>
+  );
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [urlLangState, setUrlLangState] = useState<UrlLanguageState>(() =>
+    extractLanguageFromUrl()
+  );
+
+  const [userRole, setUserRole] = useState<WikiRoleName>('editor');
+  const [wikiConfig, setWikiConfig] = useState<WikiConfig>(DEFAULT_WIKI_CONFIG);
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [pages, setPages] = useState<WikiPage[]>([]);
+  const [pagesLoaded, setPagesLoaded] = useState(false);
+  const seedAttemptedRef = useRef(false);
+
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(() =>
+    parseSlugFromHash(window.location.hash)
+  );
+  const [mode, setMode] = useState<ViewMode>('read');
+  const [draftInitialTitle, setDraftInitialTitle] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [showFirstWelcome, setShowFirstWelcome] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [asyncError, setAsyncError] = useState<Error | null>(null);
+
+  if (asyncError) {
+    throw asyncError;
+  }
+
+  const msg = useMemo(() => getMessages(urlLangState.lang), [urlLangState.lang]);
+  const locale = useMemo(
+    () => getLocaleForLang(urlLangState.lang),
+    [urlLangState.lang]
+  );
+
+  useEffect(() => {
+    document.documentElement.lang = getHtmlLangForCode(urlLangState.lang);
+  }, [urlLangState.lang]);
+
+  useEffect(() => {
+    const handleUrlChange = () => {
+      setUrlLangState(extractLanguageFromUrl());
+      const slugFromHash = parseSlugFromHash(window.location.hash);
+      if (slugFromHash) {
+        setSelectedSlug(slugFromHash);
+        setMode('read');
+      }
+    };
+    window.addEventListener('hashchange', handleUrlChange);
+    window.addEventListener('popstate', handleUrlChange);
+    return () => {
+      window.removeEventListener('hashchange', handleUrlChange);
+      window.removeEventListener('popstate', handleUrlChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+      if (currentUser) {
+        void syncUserAccount(currentUser)
+          .then((isFirstLogin) => {
+            if (isFirstLogin) {
+              setShowFirstWelcome(true);
+            }
+          })
+          .catch((err) => {
+            setAsyncError(err instanceof Error ? err : new Error(String(err)));
+          });
+      } else {
+        setShowFirstWelcome(false);
+        setUserRole('editor');
+        setWikiConfig(DEFAULT_WIKI_CONFIG);
+        setConfigLoaded(false);
+        setPages([]);
+        setPagesLoaded(false);
+        seedAttemptedRef.current = false;
+        setSelectedSlug(null);
+        setMode('read');
+        setStatusNotice(null);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    setPagesLoaded(false);
+    setConfigLoaded(false);
+
+    const unsubPages = subscribeToWikiPages(
+      (items) => {
+        setPages(items);
+        setPagesLoaded(true);
+      },
+      (err) => setAsyncError(err)
+    );
+
+    const unsubRole = subscribeToMyRole(
+      user.uid,
+      (role) => setUserRole(role),
+      (err) => setAsyncError(err)
+    );
+
+    const unsubConfig = subscribeToWikiConfig(
+      (config) => {
+        setWikiConfig(config);
+        setConfigLoaded(true);
+      },
+      (err) => setAsyncError(err)
+    );
+
+    return () => {
+      unsubPages();
+      unsubRole();
+      unsubConfig();
+    };
+  }, [authReady, user]);
+
+  const isStaff = userRole === 'administrador' || userRole === 'burocrata';
+  const canCreatePages = !wikiConfig.restrictEditsToStaff || isStaff;
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !pagesLoaded ||
+      !configLoaded ||
+      pages.length > 0 ||
+      !canCreatePages ||
+      seedAttemptedRef.current
+    ) {
+      return;
+    }
+
+    try {
+      if (window.localStorage.getItem('minimowiki_first_article_seeded') === '1') {
+        return;
+      }
+    } catch {
+      // Ignore storage access errors in restricted frames
+    }
+
+    seedAttemptedRef.current = true;
+    void seedFirstWikiArticle(user)
+      .then(() => {
+        try {
+          window.localStorage.setItem('minimowiki_first_article_seeded', '1');
+        } catch {
+          // Ignore storage access errors
+        }
+      })
+      .catch((err) => {
+        setAsyncError(err instanceof Error ? err : new Error(String(err)));
+      });
+  }, [authReady, user, pagesLoaded, configLoaded, pages.length, canCreatePages]);
+
+  const pagesBySlug = useMemo(() => {
+    const map = new Map<string, WikiPage>();
+    for (const p of pages) {
+      map.set(p.slug, p);
+    }
+    return map;
+  }, [pages]);
+
+  // When the URL ends with idioma:XX, articles are searched & filtered by that language
+  const languageScopedPages = useMemo(() => {
+    if (!urlLangState.hasExplicitUrlLang) return pages;
+    return pages.filter(
+      (p) => (p.language ?? 'PT').toUpperCase() === urlLangState.lang
+    );
+  }, [pages, urlLangState]);
+
+  const selectedPage = useMemo(() => {
+    if (!selectedSlug) return null;
+    return pagesBySlug.get(selectedSlug) ?? null;
+  }, [pagesBySlug, selectedSlug]);
+
+  const filteredPages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return languageScopedPages;
+    return languageScopedPages.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        p.content.toLowerCase().includes(q)
+    );
+  }, [languageScopedPages, searchQuery]);
+
+  const recentPages = useMemo(() => {
+    return [...languageScopedPages].sort((a, b) => {
+      const timeA = a.updatedAt ? a.updatedAt.toMillis() : 0;
+      const timeB = b.updatedAt ? b.updatedAt.toMillis() : 0;
+      return timeB - timeA;
+    });
+  }, [languageScopedPages]);
+
+  const handleLanguageSwitch = (nextLangCode: string | null) => {
+    const nextState: UrlLanguageState = nextLangCode
+      ? { lang: nextLangCode.toUpperCase(), hasExplicitUrlLang: true }
+      : { lang: 'PT', hasExplicitUrlLang: false };
+
+    setUrlLangState(nextState);
+    const nextHash = buildHash(selectedSlug, nextState);
+    if (nextHash) {
+      window.location.hash = nextHash;
+    } else {
+      // Clear both hash and any trailing /idioma:XX in pathname cleanly
+      window.history.pushState(null, '', '/');
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('O login com Google foi cancelado.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'O navegador bloqueou a janela de login. Permita pop-ups e tente novamente.'
+        );
+      } else {
+        setAuthError('Não foi possível concluir o login com Google.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setConfirmingDelete(false);
+    const nextHash = buildHash(null, urlLangState);
+    window.location.hash = nextHash;
+    await signOut(auth);
+  };
+
+  const navigateToSlug = (slug: string | null) => {
+    setConfirmingDelete(false);
+    setStatusNotice(null);
+    setSelectedSlug(slug);
+    setMode('read');
+    window.location.hash = buildHash(slug, urlLangState);
+  };
+
+  const openView = (nextMode: ViewMode) => {
+    setConfirmingDelete(false);
+    setStatusNotice(null);
+    setSelectedSlug(null);
+    setMode(nextMode);
+    window.location.hash = buildHash(null, urlLangState);
+  };
+
+  const startCreatePage = (initialTitle = '') => {
+    if (!canCreatePages) {
+      setStatusNotice(msg.createRestrictedNotice);
+      return;
+    }
+    setConfirmingDelete(false);
+    setStatusNotice(null);
+    setDraftInitialTitle(initialTitle);
+    setSelectedSlug(null);
+    setMode('create');
+    window.location.hash = buildHash(null, urlLangState);
+  };
+
+  const handleRandomArticle = () => {
+    setConfirmingDelete(false);
+    setStatusNotice(null);
+    if (languageScopedPages.length === 0) {
+      setStatusNotice(msg.randomEmptyNotice);
+      return;
+    }
+    const candidates =
+      languageScopedPages.length > 1 && selectedSlug
+        ? languageScopedPages.filter((p) => p.slug !== selectedSlug)
+        : languageScopedPages;
+    const randomIndex = Math.floor(Math.random() * candidates.length);
+    navigateToSlug(candidates[randomIndex].slug);
+  };
+
+  const handleCreateSave = async (
+    title: string,
+    content: string,
+    summary: string,
+    language: string
+  ) => {
+    if (!user) return;
+    const slug = await createWikiPage(user, title, content, summary, language);
+    navigateToSlug(slug);
+  };
+
+  const handleEditSave = async (
+    title: string,
+    content: string,
+    summary: string,
+    language: string
+  ) => {
+    if (!user || !selectedPage) return;
+    await updateWikiPage(
+      user,
+      selectedPage,
+      title,
+      content,
+      summary,
+      language,
+      'edit'
+    );
+    setMode('read');
+  };
+
+  const handleRestoreRevision = async (revision: WikiRevision) => {
+    if (!user || !selectedPage) return;
+    await updateWikiPage(
+      user,
+      selectedPage,
+      revision.title,
+      revision.content,
+      `v${revision.version}`,
+      selectedPage.language ?? urlLangState.lang,
+      'restore'
+    );
+    setMode('read');
+  };
+
+  const handleDeleteCurrentPage = async () => {
+    if (!selectedPage) return;
+    setDeleting(true);
+    try {
+      const revisions = await new Promise<WikiRevision[]>((resolve, reject) => {
+        let settled = false;
+        const unsub = subscribeToPageRevisions(
+          selectedPage.slug,
+          (items) => {
+            if (!settled) {
+              settled = true;
+              unsub();
+              resolve(items);
+            }
+          },
+          (err) => {
+            if (!settled) {
+              settled = true;
+              unsub();
+              reject(err);
+            }
+          }
+        );
+      });
+      await deleteWikiPage(
+        selectedPage,
+        revisions,
+        isStaff && user ? { actor: user, actorRole: userRole } : undefined
+      );
+      navigateToSlug(null);
+    } finally {
+      setDeleting(false);
+      setConfirmingDelete(false);
+    }
+  };
+
+  // Unauthenticated / Initial State:
+  // Zero pages displayed, Wikipedia-inspired editorial shell, and ONLY the Google Login button.
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-white text-[#202122] flex flex-col">
+        <header className="border-b border-[#EAECF0] bg-white">
+          <div className="max-w-[1440px] mx-auto px-6 lg:px-10 h-16 flex items-center justify-between gap-8">
+            <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+              <WikiLogo className="w-8 h-8 shrink-0" />
+              <span className="font-serif text-[1.35rem] font-normal tracking-tight text-[#202122]">
+                MinimoWiki
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleGoogleLogin()}
+              disabled={!authReady || signingIn}
+              className="inline-flex items-center gap-2.5 px-4 py-2 text-sm font-medium bg-white text-[#202122] border border-[#A2A9B1] hover:bg-[#F8F9FA] active:bg-[#EAECF0] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <GoogleIcon />
+              <span>{signingIn ? msg.signingIn : msg.signInWithGoogle}</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 lg:px-10 py-10">
+          <div className="lg:pl-64 max-w-4xl">
+            <h1 className="font-serif text-[2rem] leading-tight font-normal text-[#202122] border-b border-[#A2A9B1] pb-1.5">
+              MinimoWiki
+            </h1>
+            <p className="text-xs text-[#54595D] mt-1.5 mb-8">
+              {msg.subtitleFallback}
+            </p>
+
+            {authError && (
+              <div
+                role="alert"
+                className="mb-6 border border-[#BA0000]/40 bg-[#FEE7E6] text-[#8B0000] px-4 py-3 text-sm"
+              >
+                {authError}
+              </div>
+            )}
+
+            <section className="border border-[#EAECF0] bg-[#F8F9FA] p-6 sm:p-8 max-w-2xl">
+              <h2 className="font-serif text-xl font-normal text-[#202122] mb-2">
+                {msg.noPagesTitle}
+              </h2>
+              <p className="text-sm text-[#54595D] leading-relaxed">
+                {msg.noPagesLoggedOutBody}
+              </p>
+            </section>
+          </div>
+        </main>
+
+        <WikiFooter />
+      </div>
+    );
+  }
+
+  const canEditSelected =
+    selectedPage !== null &&
+    (isStaff || (!selectedPage.isLocked && !wikiConfig.restrictEditsToStaff));
+
+  const canDeleteSelected =
+    selectedPage !== null && (selectedPage.authorId === user.uid || isStaff);
+
+  return (
+    <div className="min-h-screen bg-white text-[#202122] flex flex-col">
+      <header className="border-b border-[#EAECF0] bg-white">
+        <div className="max-w-[1440px] mx-auto px-6 lg:px-10 h-16 flex items-center justify-between gap-8">
+          <button
+            type="button"
+            onClick={() => navigateToSlug(null)}
+            className="flex items-center gap-3 whitespace-nowrap shrink-0 text-[#202122] hover:opacity-85 transition-opacity cursor-pointer"
+          >
+            <WikiLogo className="w-8 h-8 shrink-0" />
+            <span className="font-serif text-[1.35rem] font-normal tracking-tight">
+              MinimoWiki
+            </span>
+          </button>
+
+          <nav
+            aria-label={msg.navigationHeading}
+            className="hidden md:flex items-center gap-6 text-sm text-[#54595D]"
+          >
+            {canCreatePages && (
+              <button
+                type="button"
+                onClick={() => startCreatePage('')}
+                className={`hover:text-[#202122] hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer ${
+                  mode === 'create' ? 'font-semibold text-[#202122]' : ''
+                }`}
+              >
+                {msg.newPage}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleRandomArticle}
+              className="hover:text-[#202122] hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {msg.randomArticle}
+            </button>
+            <button
+              type="button"
+              onClick={() => openView('recent')}
+              className={`hover:text-[#202122] hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'recent' ? 'font-semibold text-[#202122]' : ''
+              }`}
+            >
+              {msg.recentArticles}
+            </button>
+            <button
+              type="button"
+              onClick={() => openView('user')}
+              className={`hover:text-[#202122] hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer ${
+                mode === 'user' ? 'font-semibold text-[#202122]' : ''
+              }`}
+            >
+              {msg.userPage}
+            </button>
+            {isStaff && (
+              <button
+                type="button"
+                onClick={() => openView('admin')}
+                className={`hover:text-[#202122] hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer ${
+                  mode === 'admin' ? 'font-semibold text-[#202122]' : ''
+                }`}
+              >
+                {msg.wikiAdmin}
+              </button>
+            )}
+          </nav>
+
+          <div className="flex items-center gap-4 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="px-4 py-2 text-sm font-medium border border-[#A2A9B1] bg-[#F8F9FA] text-[#202122] hover:bg-[#EAECF0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {msg.signOut}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex-1 max-w-[1440px] w-full mx-auto px-6 lg:px-10 py-8 flex flex-col lg:flex-row gap-10">
+        <aside className="lg:w-64 shrink-0 space-y-6">
+          <div className="space-y-2">
+            <label
+              htmlFor="wiki-search-input"
+              className="block text-xs font-semibold text-[#54595D]"
+            >
+              {msg.searchLabel}
+            </label>
+            <input
+              id="wiki-search-input"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={msg.searchPlaceholder}
+              className="w-full border border-[#A2A9B1] bg-white px-3 py-1.5 text-sm text-[#202122] focus:outline-none focus:border-[#3366CC] focus:ring-1 focus:ring-[#3366CC]"
+            />
+            {urlLangState.hasExplicitUrlLang && (
+              <p className="text-xs text-[#54595D]">
+                {msg.filteringByLanguage}: <strong className="font-mono text-[#202122]">{urlLangState.lang}</strong>
+              </p>
+            )}
+          </div>
+
+          <nav
+            aria-label={msg.navigationHeading}
+            className="border-t border-[#EAECF0] pt-4 space-y-2"
+          >
+            <h2 className="text-xs font-semibold text-[#54595D] mb-2">
+              {msg.navigationHeading}
+            </h2>
+            <ul className="space-y-1.5 text-sm">
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigateToSlug(null)}
+                  className={`text-left hover:underline whitespace-nowrap cursor-pointer ${
+                    mode === 'read' && selectedPage === null
+                      ? 'font-semibold text-[#202122]'
+                      : 'text-[#3366CC]'
+                  }`}
+                >
+                  {msg.homePage}
+                </button>
+              </li>
+              {canCreatePages && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => startCreatePage('')}
+                    className={`text-left hover:underline whitespace-nowrap cursor-pointer ${
+                      mode === 'create'
+                        ? 'font-semibold text-[#202122]'
+                        : 'text-[#3366CC]'
+                    }`}
+                  >
+                    {msg.newPage}
+                  </button>
+                </li>
+              )}
+              <li>
+                <button
+                  type="button"
+                  onClick={handleRandomArticle}
+                  className="text-left text-[#3366CC] hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  {msg.randomArticle}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => openView('recent')}
+                  className={`text-left hover:underline whitespace-nowrap cursor-pointer ${
+                    mode === 'recent'
+                      ? 'font-semibold text-[#202122]'
+                      : 'text-[#3366CC]'
+                  }`}
+                >
+                  {msg.recentArticles}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => openView('user')}
+                  className={`text-left hover:underline whitespace-nowrap cursor-pointer ${
+                    mode === 'user'
+                      ? 'font-semibold text-[#202122]'
+                      : 'text-[#3366CC]'
+                  }`}
+                >
+                  {msg.userPage}
+                </button>
+              </li>
+              {isStaff && (
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => openView('admin')}
+                    className={`text-left hover:underline whitespace-nowrap cursor-pointer ${
+                      mode === 'admin'
+                        ? 'font-semibold text-[#202122]'
+                        : 'text-[#3366CC]'
+                    }`}
+                  >
+                    {msg.wikiAdmin}
+                  </button>
+                </li>
+              )}
+            </ul>
+          </nav>
+
+          <div className="border-t border-[#EAECF0] pt-4 space-y-2">
+            <h2 className="text-xs font-semibold text-[#54595D]">
+              {msg.languageHeading}
+            </h2>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <button
+                type="button"
+                onClick={() => handleLanguageSwitch(null)}
+                className={`hover:underline whitespace-nowrap cursor-pointer ${
+                  !urlLangState.hasExplicitUrlLang
+                    ? 'font-semibold text-[#202122]'
+                    : 'text-[#3366CC]'
+                }`}
+              >
+                {msg.allLanguages}
+              </button>
+              {SUPPORTED_LANGUAGES.map((l) => (
+                <button
+                  key={l.code}
+                  type="button"
+                  onClick={() => handleLanguageSwitch(l.code)}
+                  className={`font-mono hover:underline whitespace-nowrap cursor-pointer ${
+                    urlLangState.hasExplicitUrlLang &&
+                    urlLangState.lang === l.code
+                      ? 'font-semibold text-[#202122]'
+                      : 'text-[#3366CC]'
+                  }`}
+                >
+                  {l.code}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="border-t border-[#EAECF0] pt-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-[#54595D] tabular-nums">
+                {msg.pagesHeading} ({filteredPages.length})
+              </h2>
+            </div>
+
+            {!pagesLoaded ? (
+              <p className="text-xs text-[#54595D]">{msg.loading}</p>
+            ) : filteredPages.length === 0 ? (
+              <p className="text-xs text-[#54595D]">
+                {languageScopedPages.length === 0
+                  ? msg.noPagesYet
+                  : msg.noPagesFound}
+              </p>
+            ) : (
+              <ul className="space-y-1.5 text-sm">
+                {filteredPages.map((p) => {
+                  const isActive =
+                    selectedSlug === p.slug &&
+                    (mode === 'read' || mode === 'edit' || mode === 'history');
+                  return (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        onClick={() => navigateToSlug(p.slug)}
+                        className={`text-left w-full truncate hover:underline cursor-pointer ${
+                          isActive
+                            ? 'font-semibold text-[#202122]'
+                            : 'text-[#3366CC]'
+                        }`}
+                      >
+                        {p.title}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </aside>
+
+        <main className="flex-1 min-w-0">
+          {showFirstWelcome && (
+            <section
+              role="status"
+              className="max-w-4xl mb-6 border border-[#A2A9B1] bg-[#F8F9FA] p-5 flex flex-wrap items-start justify-between gap-4"
+            >
+              <div className="space-y-1 max-w-2xl">
+                <h2 className="font-serif text-lg font-normal text-[#202122]">
+                  {msg.welcomeTitle}
+                </h2>
+                <p className="text-sm text-[#54595D] leading-relaxed">
+                  {msg.welcomeBody}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFirstWelcome(false)}
+                className="text-xs text-[#3366CC] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {msg.close}
+              </button>
+            </section>
+          )}
+
+          {statusNotice && (
+            <div
+              role="status"
+              className="max-w-4xl mb-6 border border-[#A2A9B1] bg-[#F8F9FA] px-4 py-3 text-sm text-[#202122] flex items-center justify-between gap-4"
+            >
+              <span>{statusNotice}</span>
+              <button
+                type="button"
+                onClick={() => setStatusNotice(null)}
+                className="text-xs text-[#3366CC] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {msg.close}
+              </button>
+            </div>
+          )}
+
+          {mode === 'create' && (
+            <WikiEditor
+              mode="create"
+              initialTitle={draftInitialTitle}
+              activeLang={urlLangState.lang}
+              msg={msg}
+              pagesBySlug={pagesBySlug}
+              onSave={handleCreateSave}
+              onCancel={() => navigateToSlug(null)}
+              onNavigateSlug={navigateToSlug}
+              onCreateMissingPage={startCreatePage}
+            />
+          )}
+
+          {mode === 'user' && (
+            <WikiUserPage
+              user={user}
+              userRole={userRole}
+              activeLang={urlLangState.lang}
+              msg={msg}
+              pages={pages}
+              pagesBySlug={pagesBySlug}
+              onNavigateSlug={navigateToSlug}
+              onCreateMissingPage={startCreatePage}
+              onOpenAdmin={() => openView('admin')}
+            />
+          )}
+
+          {mode === 'admin' && isStaff && (
+            <WikiAdminPage
+              user={user}
+              userRole={userRole}
+              pages={pages}
+              wikiConfig={wikiConfig}
+              onNavigateSlug={navigateToSlug}
+            />
+          )}
+
+          {mode === 'recent' && (
+            <div className="max-w-4xl space-y-6">
+              <div className="border-b border-[#A2A9B1] pb-1.5 flex flex-wrap items-baseline justify-between gap-4">
+                <div>
+                  <h1 className="font-serif text-[2rem] leading-tight font-normal text-[#202122]">
+                    {msg.recentArticles}
+                  </h1>
+                  <p className="text-xs text-[#54595D] mt-1">
+                    {msg.recentArticlesSubtitle}
+                    {urlLangState.hasExplicitUrlLang
+                      ? ` · ${msg.filteringByLanguage}: ${urlLangState.lang}`
+                      : ''}
+                  </p>
+                </div>
+                {canCreatePages && (
+                  <button
+                    type="button"
+                    onClick={() => startCreatePage('')}
+                    className="px-4 py-2 text-sm font-medium bg-[#3366CC] text-white hover:bg-[#447FF5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {msg.newPage}
+                  </button>
+                )}
+              </div>
+
+              {!pagesLoaded ? (
+                <p className="text-sm text-[#54595D]">{msg.loading}</p>
+              ) : recentPages.length === 0 ? (
+                <section className="border border-[#EAECF0] bg-[#F8F9FA] p-6 max-w-2xl space-y-3">
+                  <p className="text-sm text-[#54595D]">
+                    {msg.noRecentArticles}
+                  </p>
+                  {canCreatePages && (
+                    <button
+                      type="button"
+                      onClick={() => startCreatePage('')}
+                      className="px-4 py-2 text-sm font-medium bg-[#3366CC] text-white hover:bg-[#447FF5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {msg.createFirstPage}
+                    </button>
+                  )}
+                </section>
+              ) : (
+                <div className="divide-y divide-[#EAECF0] border-t border-b border-[#EAECF0]">
+                  {recentPages.map((p) => (
+                    <article key={p.id} className="py-4 space-y-1.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h2 className="font-serif text-lg font-normal">
+                          <button
+                            type="button"
+                            onClick={() => navigateToSlug(p.slug)}
+                            className="text-[#3366CC] hover:text-[#447FF5] hover:underline text-left cursor-pointer"
+                          >
+                            {p.title}
+                          </button>
+                        </h2>
+                        <span className="text-xs font-mono text-[#54595D] tabular-nums">
+                          {p.language ?? 'PT'} · v{p.version}
+                        </span>
+                      </div>
+                      <p className="text-sm text-[#202122] leading-relaxed max-w-2xl">
+                        {extractExcerpt(p.content)}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#54595D] tabular-nums">
+                        <span>{formatDateTime(p.updatedAt, locale)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {msg.byLabel} {p.lastEditorName}
+                        </span>
+                        {p.summary && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              {msg.summaryLabel}: {p.summary}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {mode === 'read' && selectedPage === null && (
+            <div className="max-w-4xl space-y-6">
+              <div className="border-b border-[#A2A9B1] pb-1.5 flex flex-wrap items-baseline justify-between gap-4">
+                <div>
+                  <h1 className="font-serif text-[2rem] leading-tight font-normal text-[#202122]">
+                    MinimoWiki
+                  </h1>
+                  <p className="text-xs text-[#54595D] mt-1">
+                    {urlLangState.hasExplicitUrlLang &&
+                    urlLangState.lang !== 'PT'
+                      ? msg.subtitleFallback
+                      : wikiConfig.siteSubtitle}
+                  </p>
+                </div>
+                {canCreatePages && (
+                  <button
+                    type="button"
+                    onClick={() => startCreatePage('')}
+                    className="px-4 py-2 text-sm font-medium bg-[#3366CC] text-white hover:bg-[#447FF5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {msg.newPage}
+                  </button>
+                )}
+              </div>
+
+              {wikiConfig.welcomeNotice.trim() && (
+                <aside className="border border-[#A2A9B1] bg-[#F8F9FA] px-5 py-4 text-sm text-[#202122] leading-relaxed">
+                  {wikiConfig.welcomeNotice}
+                </aside>
+              )}
+
+              {!pagesLoaded ? (
+                <p className="text-sm text-[#54595D]">{msg.loadingPages}</p>
+              ) : filteredPages.length === 0 ? (
+                <section className="border border-[#EAECF0] bg-[#F8F9FA] p-6 sm:p-8 max-w-2xl space-y-4">
+                  <h2 className="font-serif text-xl font-normal text-[#202122]">
+                    {msg.noPagesTitle}
+                  </h2>
+                  <p className="text-sm text-[#54595D] leading-relaxed">
+                    {msg.noPagesLoggedInBody}
+                  </p>
+                  {canCreatePages && (
+                    <button
+                      type="button"
+                      onClick={() => startCreatePage('')}
+                      className="px-4 py-2 text-sm font-medium bg-[#3366CC] text-white hover:bg-[#447FF5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {msg.createFirstPage}
+                    </button>
+                  )}
+                </section>
+              ) : (
+                <section className="space-y-4">
+                  <div className="border-b border-[#EAECF0] pb-1 flex items-baseline justify-between gap-4">
+                    <h2 className="font-serif text-xl font-normal text-[#202122]">
+                      {msg.articleIndex}
+                    </h2>
+                    {urlLangState.hasExplicitUrlLang && (
+                      <span className="text-xs text-[#54595D] font-mono">
+                        idioma:{urlLangState.lang}
+                      </span>
+                    )}
+                  </div>
+                  <div className="divide-y divide-[#EAECF0]">
+                    {filteredPages.map((p) => (
+                      <article key={p.id} className="py-4 space-y-1.5">
+                        <h3 className="font-serif text-lg font-normal">
+                          <button
+                            type="button"
+                            onClick={() => navigateToSlug(p.slug)}
+                            className="text-[#3366CC] hover:text-[#447FF5] hover:underline text-left cursor-pointer"
+                          >
+                            {p.title}
+                          </button>
+                        </h3>
+                        <p className="text-sm text-[#202122] leading-relaxed max-w-2xl">
+                          {extractExcerpt(p.content)}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#54595D] tabular-nums">
+                          <span>
+                            {msg.byLabel} {p.lastEditorName}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {msg.updatedOn} {formatDate(p.updatedAt, locale)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{p.language ?? 'PT'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>v{p.version}</span>
+                          {p.isLocked && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{msg.protectedPage}</span>
+                            </>
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {mode === 'read' && selectedPage !== null && (
+            <article className="max-w-4xl space-y-5">
+              <header className="space-y-3">
+                <h1 className="font-serif text-[2rem] leading-tight font-normal text-[#202122] border-b border-[#A2A9B1] pb-1.5">
+                  {selectedPage.title}
+                </h1>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EAECF0] text-sm">
+                  <div className="flex items-center gap-5">
+                    <button
+                      type="button"
+                      onClick={() => setMode('read')}
+                      className="pb-2 border-b-2 border-[#3366CC] font-medium text-[#202122] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {msg.readTab}
+                    </button>
+                    {canEditSelected && (
+                      <button
+                        type="button"
+                        onClick={() => setMode('edit')}
+                        className="pb-2 border-b-2 border-transparent text-[#3366CC] hover:border-[#A2A9B1] whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {msg.editTab}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setMode('history')}
+                      className="pb-2 border-b-2 border-transparent text-[#3366CC] hover:border-[#A2A9B1] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {msg.historyTab}
+                    </button>
+                  </div>
+
+                  {canDeleteSelected && (
+                    <div className="pb-2 flex items-center gap-3">
+                      {!confirmingDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingDelete(true)}
+                          className="text-xs text-[#BA0000] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {msg.deletePage}
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={() => void handleDeleteCurrentPage()}
+                            className="text-xs font-medium text-[#BA0000] hover:underline disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {deleting ? msg.deleting : msg.confirmDelete}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={() => setConfirmingDelete(false)}
+                            className="text-xs text-[#54595D] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            {msg.cancel}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#54595D] tabular-nums">
+                  <span>{msg.fromMinimoWiki}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {msg.authorLabel}: {selectedPage.authorName}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {msg.lastEditedBy} {selectedPage.lastEditorName}{' '}
+                    {msg.onDate} {formatDate(selectedPage.updatedAt, locale)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{selectedPage.language ?? 'PT'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>v{selectedPage.version}</span>
+                  {selectedPage.isLocked && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{msg.protectedPage}</span>
+                    </>
+                  )}
+                </div>
+              </header>
+
+              {selectedPage.isLocked && !isStaff && (
+                <div className="border border-[#EAECF0] bg-[#F8F9FA] px-4 py-2.5 text-xs text-[#54595D]">
+                  {msg.protectedNotice}
+                </div>
+              )}
+
+              <WikiRenderer
+                content={selectedPage.content}
+                pagesBySlug={pagesBySlug}
+                onNavigateSlug={navigateToSlug}
+                onCreateMissingPage={startCreatePage}
+              />
+            </article>
+          )}
+
+          {mode === 'edit' && selectedPage !== null && (
+            <div className="space-y-4">
+              <div className="max-w-4xl flex items-center gap-5 border-b border-[#EAECF0] text-sm">
+                <button
+                  type="button"
+                  onClick={() => setMode('read')}
+                  className="pb-2 border-b-2 border-transparent text-[#3366CC] hover:border-[#A2A9B1] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {msg.readTab}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('edit')}
+                  className="pb-2 border-b-2 border-[#3366CC] font-medium text-[#202122] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {msg.editTab}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('history')}
+                  className="pb-2 border-b-2 border-transparent text-[#3366CC] hover:border-[#A2A9B1] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {msg.historyTab}
+                </button>
+              </div>
+              <WikiEditor
+                mode="edit"
+                activeLang={urlLangState.lang}
+                msg={msg}
+                existingPage={selectedPage}
+                pagesBySlug={pagesBySlug}
+                onSave={handleEditSave}
+                onCancel={() => setMode('read')}
+                onNavigateSlug={navigateToSlug}
+                onCreateMissingPage={startCreatePage}
+              />
+            </div>
+          )}
+
+          {mode === 'history' && selectedPage !== null && (
+            <div className="space-y-4">
+              <div className="max-w-4xl flex items-center gap-5 border-b border-[#EAECF0] text-sm">
+                <button
+                  type="button"
+                  onClick={() => setMode('read')}
+                  className="pb-2 border-b-2 border-transparent text-[#3366CC] hover:border-[#A2A9B1] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {msg.readTab}
+                </button>
+                {canEditSelected && (
+                  <button
+                    type="button"
+                    onClick={() => setMode('edit')}
+                    className="pb-2 border-b-2 border-transparent text-[#3366CC] hover:border-[#A2A9B1] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {msg.editTab}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMode('history')}
+                  className="pb-2 border-b-2 border-[#3366CC] font-medium text-[#202122] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {msg.historyTab}
+                </button>
+              </div>
+              <WikiHistory
+                page={selectedPage}
+                pagesBySlug={pagesBySlug}
+                onRestore={handleRestoreRevision}
+                onNavigateSlug={navigateToSlug}
+                onCreateMissingPage={startCreatePage}
+              />
+            </div>
+          )}
+        </main>
+      </div>
+
+      <WikiFooter />
+    </div>
+  );
+}
