@@ -133,6 +133,18 @@ function AIStudioIcon() {
   );
 }
 
+function NetlifyIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="w-5 h-5 shrink-0 fill-current"
+      aria-hidden="true"
+    >
+      <path d="M16.934 8.519a1.044 1.044 0 0 1 .303.23l2.349 1.045-2.192 2.171-.491-2.954Zm-1.206 6.544 1.883 1.883-2.533 2.533.65-4.416Zm-3.666-7.619 3.635-3.636-1.464 5.107-2.171-1.471Zm-2.55 2.55-3.226-.538L9.66 6.082l-.148 3.912Zm4.415-6.989-2.88 2.88-1.434-4.314a1.05 1.05 0 0 1 .486-.328L12 1.035a1.05 1.05 0 0 1 1.485 0l.442.442v1.528Zm-6.678 1.54L4.23 7.564l-1.91-.854L7.25 4.545ZM1.485 10.955l4.416.65-2.533 2.533-1.883-1.883a1.05 1.05 0 0 1 0-1.3Zm5.78 4.442-.538 3.226L3.353 15.25l3.912.147Zm.786-3.443 3.992-2.966-2.966 3.992-1.026-1.026Zm4.97 1.026 2.966-3.992-3.992 2.966 1.026 1.026Zm2.028 4.455-3.635 3.636 1.464-5.107 2.171 1.471Zm-5.128 3.437L12 22.965a1.05 1.05 0 0 1-1.485 0l-.442-.442v-1.528l2.88-2.88 1.434 4.314a1.05 1.05 0 0 1-.466.443Zm7.574-4.142 3.019-3.019 1.91.854-4.929 2.165Zm4.994-5.775-4.416-.65 2.533-2.533 1.883 1.883c.362.362.362.938 0 1.3Z" />
+    </svg>
+  );
+}
+
 function WikiFooter() {
   return (
     <footer className="border-t border-[#EAECF0] bg-[#F8F9FA] mt-auto">
@@ -140,13 +152,23 @@ function WikiFooter() {
         <p className="text-xs text-[#54595D] leading-relaxed max-w-4xl">
           MinimoWiki é um projeto realizado pelo "Fantasma do Trem da Série 1100" para protótipos de Wikis alternativas a MediaWiki, com parceria ao ecossistema WazzimaGiygg. Projeto com aprimorament contínuo, confira as atualizações no GitHub e também em plataformas como Vercel. Όχι, ο Χρόνος δεν είναι ο άρχοντας της γνώσης!
         </p>
-        <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
           <a
             href="https://github.com/mafersao1100/MinimoWiki"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Repositório do MinimoWiki no GitHub"
             title="https://github.com/mafersao1100/MinimoWiki"
+            className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
+          >
+            <GitHubIcon />
+          </a>
+          <a
+            href="https://github.com/mafersao1100/MinimoWiki-D"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Repositório MinimoWiki-D no GitHub"
+            title="https://github.com/mafersao1100/MinimoWiki-D"
             className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
           >
             <GitHubIcon />
@@ -170,6 +192,16 @@ function WikiFooter() {
             className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
           >
             <FileText className="w-5 h-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          </a>
+          <a
+            href="https://minimowiki.netlify.app/"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="MinimoWiki no Netlify"
+            title="https://minimowiki.netlify.app/"
+            className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
+          >
+            <NetlifyIcon />
           </a>
         </div>
       </div>
