@@ -1,4 +1,5 @@
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { FileText } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { WikiAdminPage } from './components/WikiAdminPage';
 import { WikiEditor } from './components/WikiEditor';
@@ -108,13 +109,69 @@ function buildHash(slug: string | null, urlLangState: UrlLanguageState): string 
   return parts.length > 0 ? `#/${parts.join('/')}` : '';
 }
 
+function GitHubIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="w-5 h-5 shrink-0 fill-current"
+      aria-hidden="true"
+    >
+      <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+    </svg>
+  );
+}
+
+function AIStudioIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="w-5 h-5 shrink-0 fill-current"
+      aria-hidden="true"
+    >
+      <path d="M12 2c.35 4.95 2.8 7.4 7.75 7.75C14.8 10.1 12.35 12.55 12 17.5c-.35-4.95-2.8-7.4-7.75-7.75C9.2 9.4 11.65 6.95 12 2Zm6.5 13c.2 2.2 1.3 3.3 3.5 3.5-2.2.2-3.3 1.3-3.5 3.5-.2-2.2-1.3-3.3-3.5-3.5 2.2-.2 3.3-1.3 3.5-3.5Z" />
+    </svg>
+  );
+}
+
 function WikiFooter() {
   return (
     <footer className="border-t border-[#EAECF0] bg-[#F8F9FA] mt-auto">
-      <div className="max-w-[1440px] mx-auto px-6 lg:px-10 py-6">
+      <div className="max-w-[1440px] mx-auto px-6 lg:px-10 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <p className="text-xs text-[#54595D] leading-relaxed max-w-4xl">
           MinimoWiki é um projeto realizado pelo "Fantasma do Trem da Série 1100" para protótipos de Wikis alternativas a MediaWiki, com parceria ao ecossistema WazzimaGiygg. Projeto com aprimorament contínuo, confira as atualizações no GitHub e também em plataformas como Vercel. Όχι, ο Χρόνος δεν είναι ο άρχοντας της γνώσης!
         </p>
+        <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+          <a
+            href="https://github.com/mafersao1100/MinimoWiki"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Repositório do MinimoWiki no GitHub"
+            title="https://github.com/mafersao1100/MinimoWiki"
+            className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
+          >
+            <GitHubIcon />
+          </a>
+          <a
+            href="https://ai.studio/apps/6c89e18f-75c4-4bb9-aac6-f63164033ab8"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Aplicativo MinimoWiki no Google AI Studio"
+            title="https://ai.studio/apps/6c89e18f-75c4-4bb9-aac6-f63164033ab8"
+            className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
+          >
+            <AIStudioIcon />
+          </a>
+          <a
+            href="https://wazzimagiygg.com/averdade/"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Dossiê WazzimaGiygg"
+            title="https://wazzimagiygg.com/averdade/"
+            className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
+          >
+            <FileText className="w-5 h-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          </a>
+        </div>
       </div>
     </footer>
   );
