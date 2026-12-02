@@ -152,23 +152,13 @@ function WikiFooter() {
         <p className="text-xs text-[#54595D] leading-relaxed max-w-4xl">
           MinimoWiki é um projeto realizado pelo "Fantasma do Trem da Série 1100" para protótipos de Wikis alternativas a MediaWiki, com parceria ao ecossistema WazzimaGiygg. Projeto com aprimorament contínuo, confira as atualizações no GitHub e também em plataformas como Vercel. Όχι, ο Χρόνος δεν είναι ο άρχοντας της γνώσης!
         </p>
-        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+        <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
           <a
             href="https://github.com/mafersao1100/MinimoWiki"
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Repositório do MinimoWiki no GitHub"
             title="https://github.com/mafersao1100/MinimoWiki"
-            className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
-          >
-            <GitHubIcon />
-          </a>
-          <a
-            href="https://github.com/mafersao1100/MinimoWiki-D"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Repositório MinimoWiki-D no GitHub"
-            title="https://github.com/mafersao1100/MinimoWiki-D"
             className="inline-flex items-center justify-center p-2 text-[#54595D] hover:text-[#202122] border border-[#A2A9B1] bg-white hover:bg-[#EAECF0]/50 transition-colors shrink-0"
           >
             <GitHubIcon />
